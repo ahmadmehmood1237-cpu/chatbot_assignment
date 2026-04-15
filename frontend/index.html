@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>My Qwen3 Chatbot</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<div class="chat-shell">
+  <header>
+    <div class="logo">🤖</div>
+    <div class="header-info">
+      <h1>My Qwen3 Chatbot</h1>
+    </div>
+    <div class="header-controls">
+      <label class="toggle-label">
+        <input type="checkbox" id="streamToggle" checked />
+        Stream tokens
+      </label>
+      <label class="toggle-label">
+        <input type="checkbox" id="memoryToggle" checked />
+        Memory
+      </label>
+      <button class="clear-btn" onclick="clearChat()">Clear chat</button>
+    </div>
+  </header>
+
+  <div class="messages" id="messages">
+    <div class="empty-state" id="emptyState">
+      <div class="icon">💬</div>
+      <p>Start a conversation with Qwen3</p>
+    </div>
+  </div>
+
+  <div class="typing-indicator" id="typingIndicator">
+    <span></span><span></span><span></span>
+  </div>
+
+  <div class="input-bar">
+    <textarea
+      id="input"
+      placeholder="Type your message…"
+      rows="1"
+    ></textarea>
+    <button class="send-btn" id="sendBtn" onclick="sendMessage()" title="Send">
+      &#10148;
+    </button>
+  </div>
+
+</div>
+
+<script>
+  let history = [];
+  let isLoading = false;
+  const BACKEND = "http://localhost:8000";
+
+  const messagesEl      = document.getElementById("messages");
+  const inputEl         = document.getElementById("input");
+  const sendBtn         = document.getElementById("sendBtn");
+  const emptyState      = document.getElementById("emptyState");
+  const typingIndicator = document.getElementById("typingIndicator");
+  const statusBar       = document.getElementById("statusBar");
+  const streamToggle    = document.getElementById("streamToggle");
+  const memoryToggle    = document.getElementById("memoryToggle");
+
+  // auto-resize textarea as user types
+  inputEl.addEventListener("input", () => {
+    inputEl.style.height = "auto";
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 140) + "px";
+  });
+
+  inputEl.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  // remove welcome screen on first message
+  function hideEmpty() {
+    if (emptyState) emptyState.remove();
+  }
+
+  // create and append a message bubble, returns the bubble element
+  function appendMessage(role, content = "", streaming = false) {
+    const wrapper = document.createElement("div");
+    wrapper.className = `msg ${role}`;
+
+    const avatar = document.createElement("div");
+    avatar.className = "avatar";
+    avatar.textContent = role === "user" ? "U" : "AI";
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble" + (streaming ? " cursor" : "");
+    bubble.textContent = content;
+
+    wrapper.appendChild(avatar);
+    wrapper.appendChild(bubble);
+    messagesEl.appendChild(wrapper);
+    scrollToBottom();
+    return bubble;
+  }
+
+  function scrollToBottom() {
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  // toggle loading state + update UI feedback
+  function setLoading(val) {
+    isLoading = val;
+    sendBtn.disabled = val;
+    typingIndicator.style.display = val && !streamToggle.checked ? "flex" : "none";
+    statusBar.textContent = val ? "Generating…" : "Ready · localhost:8000";
+  }
+
+  // clear chat history and reset UI
+  function clearChat() {
+    history = [];
+    messagesEl.innerHTML = `
+      <div class="empty-state" id="emptyState">
+        <div class="icon">💬</div>
+        <p>Start a conversation with Qwen3</p>
+      </div>`;
+    statusBar.textContent = "Chat cleared · localhost:8000";
+  }
+
+  // send user message to backend (streaming or standard)
+  async function sendMessage() {
+    const prompt = inputEl.value.trim();
+    if (!prompt || isLoading) return;
+
+    hideEmpty();
+    appendMessage("user", prompt);
+
+    inputEl.value = "";
+    inputEl.style.height = "auto";
+
+    const historyToSend = memoryToggle.checked ? [...history] : [];
+    history.push({ role: "user", content: prompt });
+
+    setLoading(true);
+
+    try {
+      if (streamToggle.checked) {
+        // streaming: read chunks and update bubble live
+        const bubble = appendMessage("assistant", "", true);
+        let fullResponse = "";
+
+        const res = await fetch(`${BACKEND}/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt, history: historyToSend, temperature: 0.7, max_new_tokens: 300 })
+        });
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          fullResponse += decoder.decode(value, { stream: true });
+          bubble.textContent = fullResponse;
+          bubble.classList.add("cursor");
+          scrollToBottom();
+        }
+
+        bubble.classList.remove("cursor");
+        history.push({ role: "assistant", content: fullResponse });
+
+      } else {
+        // standard: wait for full response then render
+        const res = await fetch(`${BACKEND}/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt, history: historyToSend, temperature: 0.7, max_new_tokens: 300 })
+        });
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+        const data = await res.json();
+        const assistantText = data.response || "(no response)";
+
+        appendMessage("assistant", assistantText);
+        history.push({ role: "assistant", content: assistantText });
+      }
+
+    } catch (err) {
+      appendMessage("assistant", `❌ Error: ${err.message}\n\nMake sure the backend is running:\nuvicorn main:app --reload`);
+    } finally {
+      setLoading(false);
+      typingIndicator.style.display = "none";
+    }
+  }
+</script>
+</body>
+</html>
